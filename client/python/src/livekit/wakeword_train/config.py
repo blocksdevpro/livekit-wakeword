@@ -73,6 +73,18 @@ class WakeWordConfig(BaseModel):
         description="Who speaks the clips: elevenlabs (ELEVENLABS_API_KEY) or livekit "
         "(LiveKit Inference: LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET)",
     )
+    phonemes: bool = Field(
+        True,
+        description="Speak the phrase from its ARPAbet pronunciation where the TTS takes "
+        "phonemes (English). false: plain text only, enough for dictionary words; ElevenLabs "
+        "bills the phoneme tags as characters, about 12 times a short phrase",
+    )
+    tts_models: list[str] = Field(
+        default_factory=list,
+        description="TTS models that speak the clips, e.g. [eleven_flash_v2, eleven_v4_turbo] "
+        "(ElevenLabs model IDs; provider/model for livekit). Empty: every model that speaks "
+        "the language",
+    )
     skip_sources: list[str] = Field(
         default_factory=lambda: ["esc50", "gtzan"],
         description="livekit-wakeword-bench noise, room and speech sources to leave out: the "
@@ -102,6 +114,11 @@ class WakeWordConfig(BaseModel):
     def _clean_hard_negatives(cls, v: list[str]) -> list[str]:
         return list(dict.fromkeys(p.strip() for p in v if p.strip()))
 
+    @field_validator("tts_models")
+    @classmethod
+    def _clean_tts_models(cls, v: list[str]) -> list[str]:
+        return list(dict.fromkeys(m.strip() for m in v if m.strip()))
+
     @model_validator(mode="after")
     def _hard_negatives_are_not_the_phrase(self) -> WakeWordConfig:
         said = [p for p in self.hard_negatives if says_phrase(p, self.wakeword)]
@@ -130,6 +147,8 @@ class WakeWordConfig(BaseModel):
         data = self.model_dump(mode="json", exclude_none=True)
         if not data["pronunciations"]:
             del data["pronunciations"]
+        if not data["tts_models"]:
+            del data["tts_models"]
         if not data["hard_negatives"] and is_english(self.language):
             del data["hard_negatives"]  # listed (empty) for other languages, to fill in
         path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True))

@@ -55,6 +55,10 @@ MODELS: dict[str, frozenset[str]] = {
     f"{PROVIDER}/eleven_flash_v2_5": frozenset(f"{_MULTILINGUAL_V2} hu no vi".split()),
 }
 LANGUAGE_CODE_MODELS = {f"{PROVIDER}/eleven_flash_v2_5"}  # the others reject `language_code`
+# a model named in `tts_models` but not in `MODELS` (e.g. eleven_v4_turbo) is offered for every
+# language: the bench only filters by language when no models are named, and ElevenLabs refuses
+# a language its model does not speak (setup's test request finds that out)
+ANY_LANGUAGE = frozenset(lang for langs in MODELS.values() for lang in langs)
 
 
 def api_key() -> str | None:
@@ -63,6 +67,12 @@ def api_key() -> str | None:
 
 def is_elevenlabs(model: str) -> bool:
     return model.split("/")[0] == PROVIDER
+
+
+def bench_model(model_id: str) -> str:
+    """An ElevenLabs model ID as the bench names models: "eleven_flash_v2" ->
+    "elevenlabs/eleven_flash_v2" (already prefixed IDs are kept)."""
+    return model_id if is_elevenlabs(model_id) else f"{PROVIDER}/{model_id}"
 
 
 class ElevenLabsError(RuntimeError):
@@ -127,9 +137,11 @@ def voice_catalog(dataset_dir: Path, key: str | None) -> list[dict[str, Any]]:
 
 
 def bench_voices(catalog: list[dict[str, Any]], models: list[str] | None = None) -> list[Any]:
-    """Every voice on every model in `MODELS` (or `models`), as bench `Voice`s."""
+    """Every voice on every model in `MODELS`, or on each of `models` (see `ANY_LANGUAGE`), as
+    bench `Voice`s."""
     from livekit_wakeword_bench.voices import Voice, normalize_accent
 
+    offered = {m: MODELS.get(m, ANY_LANGUAGE) for m in models} if models else MODELS
     return [
         Voice(
             model=m,
@@ -140,8 +152,7 @@ def bench_voices(catalog: list[dict[str, Any]], models: list[str] | None = None)
             accent_detail=v.get("accent") or "",
             languages=langs,
         )
-        for m, langs in MODELS.items()
-        if not models or m in models
+        for m, langs in offered.items()
         for v in catalog
     ]
 
@@ -260,11 +271,12 @@ def _synthesizer(base: type, key: str) -> type:
     return Synthesizer
 
 
-def probe(key: str, voice: str, text: str, language: str) -> str | None:
-    """One short request; None when it made audio, else the error."""
+def probe(key: str, voice: str, text: str, language: str, model: str | None = None) -> str | None:
+    """One short request on `model` (default: the first in `MODELS` that speaks `language`);
+    None when it made audio, else the error."""
     import aiohttp
 
-    model = next(m for m, langs in MODELS.items() if _speaks(langs, language))
+    model = model or next(m for m, langs in MODELS.items() if _speaks(langs, language))
 
     async def run() -> str | None:
         async with aiohttp.ClientSession() as http:

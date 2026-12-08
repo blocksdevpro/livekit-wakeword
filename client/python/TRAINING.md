@@ -137,6 +137,8 @@ same directory without additional flags.
 | `language` | `en` | TTS voices; phrases can be in any language and script |
 | `pronunciations` | none | ARPAbet for English words outside the dictionary, e.g. `zork: Z AO1 R K` (`setup --pronounce`) |
 | `hard_negatives` | none | close-sounding phrases the model must not fire on, e.g. `[hey rabbit]` or `[喂小机, 嘿小七]` (`setup --hard-negative`); English adds automatic ones, other languages have only these. English words outside the dictionary need `pronunciations`. Run `setup` after changing them |
+| `phonemes` | `true` | speak the phrase from its ARPAbet pronunciation where the TTS takes phonemes (English; Eleven Flash v2 only). `false` sends plain text, which is enough for dictionary words and much cheaper on ElevenLabs: it bills the phoneme tags as characters, about 12 times a short phrase |
+| `tts_models` | none | the TTS models that speak the clips, e.g. `[eleven_flash_v2, eleven_v4_turbo]`: ElevenLabs model IDs, newer ones than `elevenlabs.MODELS` included (`provider/model` with `--tts livekit`). Setup's test request tries each one. None: every model that speaks the language |
 | `skip_sources` | `[esc50, gtzan]` | livekit-wakeword-bench sources not to download. ESC-50 and GTZAN are gated on Hugging Face (manual approval) and only add noise to the `--eval` test set. Use `[]` to use all of them, once you have access |
 | `plan` / `concurrency` | `build` / none | LiveKit plan sets concurrent TTS requests (build 5, ship 20, scale 50); `concurrency` overrides it |
 | `n_positive`, `n_confusable`, `n_sentence` | 500, 500, 150 | generated clips per category (`--clips` scales all three; `n_positive` doubles for phrases with no plain-text positives, e.g. brand names) |

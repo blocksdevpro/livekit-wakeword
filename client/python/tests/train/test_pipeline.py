@@ -240,6 +240,10 @@ def test_phrase_pronunciations() -> None:
     assert _wanted(vi) == {"natural": (1000, 500, 150)}
     es = WakeWordConfig(wakeword="hola amigo", language="es")  # dictionary words, still Spanish
     assert not phoneme_steered(es) and _wanted(es) == {"natural": (1000, 500, 150)}
+    # phonemes off: plain text, one set with every clip, and no pronunciation needed
+    plain = WakeWordConfig(wakeword="hey zork", phonemes=False)
+    assert phrase_problems(plain) == [] and not phoneme_steered(plain)
+    assert _wanted(plain) == {"natural": (1000, 500, 150)}
 
 
 def test_generate_knobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -257,6 +261,10 @@ def test_generate_knobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     vi = WakeWordConfig(wakeword="xin chào", language="vi", tts="livekit")
     pipeline._generate(vi, tmp_path, ["train"])
     assert calls[-1]["tts__phonemes"] is False and "pronunciations__xin" in calls[-1]
+    assert "tts__models" not in calls[-1]  # every model that speaks the language
+    picked = cfg.model_copy(update={"tts_models": ["cartesia/sonic-3"]})
+    pipeline._generate(picked, tmp_path, ["train"])
+    assert calls[-1]["tts__models"] == '["cartesia/sonic-3"]'
 
 
 def test_default_aug_follows_the_log_mel_floor() -> None:

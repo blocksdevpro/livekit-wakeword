@@ -72,6 +72,70 @@ def test_held_out_voices_are_unseen_on_every_model() -> None:
     assert len({v.id for v in test}) == 3  # ceil(0.3 * 10 speakers)
 
 
+def test_chosen_models_get_every_voice_new_ones_included() -> None:
+    voices = elevenlabs.bench_voices(CATALOG, ["elevenlabs/eleven_v4_turbo"])
+    assert {v.model for v in voices} == {"elevenlabs/eleven_v4_turbo"}
+    assert len(voices) == len(CATALOG) and all("en" in v.languages for v in voices)
+    assert elevenlabs.bench_model("eleven_v4_turbo") == "elevenlabs/eleven_v4_turbo"
+    assert elevenlabs.bench_model("elevenlabs/eleven_flash_v2") == "elevenlabs/eleven_flash_v2"
+
+
+def test_plain_text_on_the_chosen_models(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`phonemes: false` and `tts_models`, recorded instead of sent: one plain-text set, spoken
+    by just those models, one of them newer than `elevenlabs.MODELS`."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv(elevenlabs.ENV_KEY, raising=False)  # recording sends nothing
+    monkeypatch.setenv(RECORD_ENV, str(tmp_path / "rec"))
+    config = WakeWordConfig(
+        wakeword="snag clip",
+        phonemes=False,
+        tts_models=["eleven_flash_v2_5", "eleven_v4_turbo"],
+        data_dir=tmp_path / "data",
+    )
+    assert pipeline._wanted(config) == {"natural": (1000, 500, 150)}
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / elevenlabs.VOICES_FILE).write_text(json.dumps(CATALOG))
+    knobs = {"splits__train__n_positive": 8, "splits__train__n_adversarial": 4}
+    pipeline._generate(config, tmp_path / "data" / "natural", ["train"], **knobs)
+    rows = _rows(tmp_path / "rec" / "tts_requests_natural_train.jsonl")
+    requests = [r for r in rows if r["type"] == "request"]
+    assert {r["model"] for r in requests} == {
+        "elevenlabs/eleven_flash_v2_5",
+        "elevenlabs/eleven_v4_turbo",
+    }
+    assert not any("<phoneme" in r["text"] for r in requests)
+
+
+def test_environment_wants_a_phoneme_model_to_steer(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(elevenlabs.ENV_KEY, "k")
+    steered = WakeWordConfig(wakeword="hey robot", tts_models=["eleven_v4_turbo"])
+    assert any("phonemes: false" in p for p in pipeline.check_environment(steered))
+    plain = steered.model_copy(update={"phonemes": False})
+    assert not any("tts_models" in p for p in pipeline.check_environment(plain))
+
+
+def test_setup_tries_each_chosen_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A mistyped model ID stops setup at the test request, before any clip is generated."""
+    tried: list[str | None] = []
+
+    def probe(*args: str, model: str | None = None) -> str | None:
+        model = model or (args[4] if len(args) > 4 else None)
+        tried.append(model)
+        return "BAD_REQUEST ElevenLabs 400: model not found" if model == "elevenlabs/v9" else None
+
+    monkeypatch.setenv(elevenlabs.ENV_KEY, "k")
+    monkeypatch.setattr(pipeline, "_TTS_OK", set())
+    monkeypatch.setattr(elevenlabs, "fetch_voices", lambda key: CATALOG)
+    monkeypatch.setattr(elevenlabs, "probe", probe)
+    models = ["eleven_flash_v2_5", "eleven_v4_turbo"]
+    ok = WakeWordConfig(wakeword="hey robot", phonemes=False, tts_models=models, data_dir=tmp_path)
+    pipeline._check_elevenlabs_access(ok)
+    assert tried == ["elevenlabs/eleven_flash_v2_5", "elevenlabs/eleven_v4_turbo"]
+    bad = ok.model_copy(update={"tts_models": ["v9"]})
+    with pytest.raises(pipeline.SetupError, match=r"refused a test request on elevenlabs/v9"):
+        pipeline._check_elevenlabs_access(bad)
+
+
 def test_setup_plans_elevenlabs_requests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The whole setup path, recorded instead of sent: ElevenLabs voices and models, the key
     phrase in phoneme tags on Flash v2, speeds within ElevenLabs' range."""

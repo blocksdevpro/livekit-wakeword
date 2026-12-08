@@ -60,6 +60,13 @@ def check_environment(config: WakeWordConfig, require_gpu: bool = False) -> list
                 f"no ElevenLabs model in this setup speaks {config.language!r}: use "
                 "`--tts livekit`, or add the model to `elevenlabs.MODELS`"
             )
+        models = _bench_models(config)
+        if models and elevenlabs.PHONEME_MODEL not in models and phoneme_steered(config):
+            phoneme_model = elevenlabs.PHONEME_MODEL.split("/", 1)[1]
+            problems.append(
+                f"`tts_models` has no model that reads phonemes: add {phoneme_model}, or set "
+                "`phonemes: false` for plain-text speech"
+            )
     missing = [
         k for k in ("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET") if not os.getenv(k)
     ]
@@ -101,9 +108,16 @@ def unknown_words(config: WakeWordConfig) -> list[str]:
 
 def phoneme_steered(config: WakeWordConfig) -> bool:
     """Whether TTS is steered with phonemes: English phrases whose words all have an ARPAbet
-    pronunciation (`phrase_problems` asks for missing ones). ARPAbet is English, so phrases in
-    other languages use plain-text TTS only."""
-    return is_english(config.language) and not unknown_words(config)
+    pronunciation (`phrase_problems` asks for missing ones), unless `phonemes` is off. ARPAbet
+    is English, so phrases in other languages use plain-text TTS only."""
+    return config.phonemes and is_english(config.language) and not unknown_words(config)
+
+
+def _bench_models(config: WakeWordConfig) -> list[str]:
+    """`tts_models` as the bench names models: ElevenLabs IDs get the provider prefix."""
+    if config.tts != "elevenlabs":
+        return list(config.tts_models)
+    return [elevenlabs.bench_model(m) for m in config.tts_models]
 
 
 def phrase_problems(config: WakeWordConfig) -> list[str]:
@@ -117,7 +131,7 @@ def phrase_problems(config: WakeWordConfig) -> list[str]:
         if err := validate_arpabet(arpabet):
             problems.append(f"pronunciation for {word!r} is not ARPAbet ({err}), e.g. Z AO1 R K")
     missing = unknown_words(config)
-    if missing and is_english(config.language):
+    if missing and is_english(config.language) and config.phonemes:  # plain text needs none
         flags = " ".join(f'--pronounce "{w}=<ARPAbet>"' for w in missing)
         problems.append(
             f"no pronunciation for {', '.join(map(repr, missing))} (not in the CMU dictionary): "
@@ -184,6 +198,8 @@ def _generate(
         knobs[f"pronunciations__{word.lower()}"] = json.dumps(arpabet)
     if hard_negatives and config.hard_negatives:
         knobs["hard_negatives"] = json.dumps(config.hard_negatives, ensure_ascii=False)
+    if models := _bench_models(config):
+        knobs["tts__models"] = json.dumps(models)
     if not phoneme_steered(config):
         # plain-text TTS only; bench still wants an entry per word, unused without phonemes
         knobs["tts__phonemes"] = False
@@ -310,19 +326,35 @@ def _check_elevenlabs_access(config: WakeWordConfig) -> None:
     key = elevenlabs.api_key()
     if key is None:
         raise SetupError(f"set {elevenlabs.ENV_KEY} (ElevenLabs TTS)")
-    errors = []
-    for v in _elevenlabs_voices(config)[:2]:
-        error = elevenlabs.probe(key, v["id"], config.wakeword, config.language)
-        if error is None:
-            _TTS_OK.add(f"elevenlabs:{config.language}")
-            return
-        errors.append(f"{v['name']}: {error}")
-    raise SetupError(
-        "ElevenLabs refused a test request ("
+    voices = _elevenlabs_voices(config)[:2]
+    # every model in `tts_models`, so a mistyped ID stops setup before any clip is generated
+    for model in _bench_models(config) or [None]:
+        errors = []
+        for v in voices:
+            error = elevenlabs.probe(key, v["id"], config.wakeword, config.language, model)
+            if error is None:
+                break
+            errors.append(f"{v['name']}: {error}")
+        else:
+            raise SetupError(_refused(config, model, errors))
+    _TTS_OK.add(f"elevenlabs:{config.language}")
+
+
+def _refused(config: WakeWordConfig, model: str | None, errors: list[str]) -> str:
+    on_model = f" on {model}" if model else ""
+    wrong_model = (
+        f"; any other error on {model} that your account has no such model "
+        "(GET https://api.elevenlabs.io/v1/models lists them)"
+        if model
+        else ""
+    )
+    return (
+        f"ElevenLabs refused a test request{on_model} ("
         + "; ".join(errors)
         + f"). A 401 means {elevenlabs.ENV_KEY} is wrong, lacks Text to Speech access, or your "
         "plan is out of credits (quota_exceeded); a 429 that your plan allows fewer concurrent "
-        f'requests. Then run `livekit-wakeword setup --wakeword "{config.wakeword}"` again'
+        f"requests{wrong_model}. Then run "
+        f'`livekit-wakeword setup --wakeword "{config.wakeword}"` again'
     )
 
 
