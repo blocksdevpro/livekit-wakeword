@@ -151,6 +151,12 @@ def _bench_sources(names: list[str]) -> list[Path]:
     return files
 
 
+def at_pool_level(x: np.ndarray) -> np.ndarray | None:
+    """A recording at the noise pool's common loudness; None when it is silent."""
+    rms = float(np.sqrt((x**2).mean() + 1e-12)) if len(x) else 0.0
+    return (x / rms * 0.1).astype(np.float16) if rms > 1e-5 else None
+
+
 def noise_pool() -> np.ndarray:
     """Train-pool noise concatenated into one float16 array (each file normalized)."""
     path = CACHE / "pools" / "noise.npy"
@@ -162,10 +168,8 @@ def noise_pool() -> np.ndarray:
     parts = []
     for f in _bench_sources(TRAIN_NOISE):
         x, _ = sf.read(f, dtype="float32", always_2d=True)
-        x = x.mean(1)
-        rms = float(np.sqrt((x**2).mean() + 1e-12))
-        if rms > 1e-5:
-            parts.append((x / rms * 0.1).astype(np.float16))
+        if (level := at_pool_level(x.mean(1))) is not None:
+            parts.append(level)
     arr = np.concatenate(parts)
     path.parent.mkdir(parents=True, exist_ok=True)
     np.save(path, arr)

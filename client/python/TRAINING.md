@@ -144,7 +144,35 @@ same directory without additional flags.
 | `n_positive`, `n_confusable`, `n_sentence` | 500, 500, 150 | generated clips per category (`--clips` scales all three; `n_positive` doubles for phrases with no plain-text positives, e.g. brand names) |
 | `steps`, `micro_steps` | 5000, 5000 | fine-tuning steps |
 | `target_fpph` | 0.5 | calibration target in false alarms per hour at score 0.5; measured rates can differ on other audio |
+| `extra_noise` | none | hours of extra background sounds to train with, e.g. `{fsd50k_game: 7, musan_music: 4}`; see [Extra background sounds](#extra-background-sounds) |
 | `output_dir`, `data_dir` | `.`, the cache | where models and datasets go |
+
+## Extra background sounds
+
+Training mixes noise under most clips, trains on noise alone, and calibrates score 0.5 on it. The
+built-in noise is general (about 8 hours: MUSAN noise and AudioSet). Add sounds closer to where
+the model will run with `extra_noise`, in hours:
+
+```yaml
+extra_noise:
+  fsd50k_game: 7       # gunfire, explosions, crowds, impacts, footsteps, keyboards, shouting
+  musan_music: 4       # a slice of each of 428 tracks
+  audio/my_games: 2    # a folder of your own recordings (wav, flac, mp3, ogg, opus)
+```
+
+- **Hours** are a maximum. Noise is picked evenly by time, so a set's hours are its weight: much
+  more music than gunfire would drown the gunfire out.
+- **Only `train` uses it.** Changing it never regenerates speech, so it costs no TTS credits; run
+  `train` again.
+- **Public sets** are downloaded at the first `train` and cached under
+  `~/.cache/livekit-wakeword/pools`: about 2 GB for `fsd50k_game`, 3 GB for `musan_music`. If
+  a download stops, run `train` again and it continues. Only material that allows commercial use
+  is taken: [FSD50K](https://huggingface.co/datasets/Fhrozen/FSD50k) clips under CC0 and CC BY, and
+  [MUSAN music](https://huggingface.co/datasets/livekit/musan-music) under CC BY, CC BY-SA or in
+  the public domain (without the tracks the test set uses).
+- **Folders** are read again at every `train`. Leave out recordings where someone says the wake
+  word: noise teaches the model not to fire.
+- **Memory:** each hour takes about 115 MB of GPU memory.
 
 ## Time
 

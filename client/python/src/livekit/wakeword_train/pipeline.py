@@ -19,6 +19,7 @@ from typing import Any
 from . import elevenlabs
 from .capture import capture_dir, capturing
 from .config import PLANS, ModelType, WakeWordConfig, is_english
+from .noise import noise_problems
 from .record import record_dir, record_requests
 
 logger = logging.getLogger(__name__)
@@ -89,7 +90,7 @@ def check_environment(config: WakeWordConfig, require_gpu: bool = False) -> list
     free = shutil.disk_usage(Path.home()).free / 2**30
     if free < 10:
         problems.append(f"only {free:.0f} GB free in your home directory (about 10 GB is needed)")
-    return problems + phrase_problems(config)
+    return problems + noise_problems(config.extra_noise) + phrase_problems(config)
 
 
 CMUDICT = "http://www.speech.cs.cmu.edu/cgi-bin/cmudict"
@@ -545,6 +546,8 @@ def run_train(
     from .export import calibrate, export_streaming
     from .loop import TrainConfig, calibration_logit, default_aug, train
 
+    if problems := noise_problems(config.extra_noise):
+        raise SetupError("cannot train:\n  - " + "\n  - ".join(problems))
     d = config.dataset_dir
     for kind, counts in _wanted(config).items():  # train never generates speech: setup does
         reason = _stale(d / kind, config, counts)
@@ -565,9 +568,16 @@ def run_train(
         start = load_pretrained("standard").bake(config.wakeword)
         aug = default_aug(start)
         train_aug = replace(aug, p_party=STANDARD_P_PARTY)
-        det = train(start, data, TrainConfig(steps=config.steps, aug=train_aug), device=device)
+        cfg = TrainConfig(steps=config.steps, aug=train_aug, extra_noise=config.extra_noise)
+        det = train(start, data, cfg, device=device)
         torch.save(det.state_dict(), std_ckpt)  # micro's teacher
-        c = calibration_logit(det, target_fpph=config.target_fpph, device=device, aug=aug)
+        c = calibration_logit(
+            det,
+            target_fpph=config.target_fpph,
+            device=device,
+            aug=aug,
+            extra_noise=config.extra_noise,
+        )
         logger.info(
             "calibration: score 0.5 = %.2f false alarms / hour (logit %.2f)", config.target_fpph, c
         )
@@ -598,9 +608,21 @@ def _train_micro(
     aug = default_aug(start)
     # party scenes (overlapping talkers) in training only; calibration stays on the plain mix
     train_aug = replace(aug, p_party=MICRO_P_PARTY)
-    cfg = TrainConfig(steps=config.micro_steps, ft_top_blocks=None, kd_weight=2.0, aug=train_aug)
+    cfg = TrainConfig(
+        steps=config.micro_steps,
+        ft_top_blocks=None,
+        kd_weight=2.0,
+        aug=train_aug,
+        extra_noise=config.extra_noise,
+    )
     mdet = train(start, data, cfg, device=device, teacher=teacher)
-    c = calibration_logit(mdet, target_fpph=config.target_fpph, device=device, aug=aug)
+    c = calibration_logit(
+        mdet,
+        target_fpph=config.target_fpph,
+        device=device,
+        aug=aug,
+        extra_noise=config.extra_noise,
+    )
     # micro scores are sharper; temperature 4 keeps useful thresholds clear of 1.0
     mdet = calibrate(mdet.cpu(), c, temperature=4.0)
     torch.save(mdet.state_dict(), config.runs_dir / "micro.pt")

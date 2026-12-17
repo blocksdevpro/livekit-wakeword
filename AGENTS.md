@@ -18,8 +18,9 @@ ONNX) and micro (int8 TFLite).
   `livekit-wakeword` CLI entry point (`_cli.py`, which explains a missing extra).
   `src/livekit/wakeword_train` (the `train` extra, Python 3.12+): `config.py` (`WakeWordConfig`),
   `pipeline.py` (`run_setup`, `run_train`, `run_eval`), `cli.py`; internals: `encoders.py` (load,
-  `bake(phrase)` -> plain `Detector`), `nn.py`, `loop.py`, `data.py`, `augment.py`, `export.py`
-  (streaming ONNX; state is plain inputs, runtimes zero it and warm up on 2 s of silence),
+  `bake(phrase)` -> plain `Detector`), `nn.py`, `loop.py`, `data.py`, `noise.py`, `augment.py`,
+  `export.py` (streaming ONNX; state is plain inputs, runtimes zero it and warm up on 2 s of
+  silence),
   `micro.py` (BC-ResNet, int8 TFLite, `MicroRuntime` host reference). Tests: `tests/` (client)
   and `tests/train/` (trainer). Guides: `README.md` (client), `TRAINING.md` (trainer).
 - **`client/swift/`**: Swift package sources and tests (manifest: root `Package.swift`), `Example/`

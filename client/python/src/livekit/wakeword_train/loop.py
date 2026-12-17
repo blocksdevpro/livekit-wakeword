@@ -12,6 +12,7 @@ import json
 import logging
 import math
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -23,6 +24,7 @@ from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 from . import data as D
 from .augment import AugConfig, GpuNoise, augment, robust_aug
 from .nn import FRAME, MEL_DEFAULT, SR, Detector
+from .noise import training_noise
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +69,7 @@ class TrainConfig:
     p_speed: float = 0.7
     speed: tuple[float, float] = (0.8, 1.2)
     aug: AugConfig = field(default_factory=lambda: AugConfig(p_codec=0.25))
+    extra_noise: dict[str, float] = field(default_factory=dict)  # see `noise.training_noise`
     workers: int = 6
     seed: int = 0
 
@@ -159,7 +162,7 @@ def train(
     confusable rows keep only their hard labels."""
     device = device or default_device()
     torch.manual_seed(cfg.seed)
-    noise = GpuNoise(np.asarray(D.noise_pool()), device)
+    noise = GpuNoise(training_noise(cfg.extra_noise), device)
     rirs = torch.from_numpy(D.rir_pool()).to(device)
     det.to(device).train()
     top = cfg.ft_top_blocks
@@ -309,6 +312,7 @@ def calibration_logit(
     debounce_s: float = 2.0,
     aug: AugConfig | None = None,
     noise_minutes: float = 40.0,
+    extra_noise: Mapping[str, float] | None = None,
 ) -> float:
     """Logit threshold giving `target_fpph` false triggers per hour, met separately on held-out
     speech and on noise-only audio, both augmented like training negatives."""
@@ -328,7 +332,7 @@ def calibration_logit(
     finally:
         pool.stop(join=True)
     cfg = aug or AugConfig(p_codec=0.25)
-    noise = GpuNoise(np.asarray(D.noise_pool()), device)
+    noise = GpuNoise(training_noise(extra_noise or {}), device)
     rirs = torch.from_numpy(D.rir_pool()).to(device)
     gen = torch.Generator(device=device).manual_seed(0)
     n_noise = int(noise_minutes)

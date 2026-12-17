@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -108,6 +108,11 @@ class WakeWordConfig(BaseModel):
     steps: int = Field(5000, ge=1, description="Fine-tuning steps, standard model")
     micro_steps: int = Field(5000, ge=1, description="Fine-tuning steps, micro model")
     target_fpph: float = Field(0.5, gt=0, description="False alarms per hour at score 0.5")
+    extra_noise: dict[str, Annotated[float, Field(gt=0)]] = Field(
+        default_factory=dict,
+        description="Hours of extra background sounds to train with, by set (fsd50k_game, "
+        "musan_music) or folder of recordings, e.g. {fsd50k_game: 7, musan_music: 4}",
+    )
 
     @field_validator("hard_negatives")
     @classmethod
@@ -149,6 +154,8 @@ class WakeWordConfig(BaseModel):
             del data["pronunciations"]
         if not data["tts_models"]:
             del data["tts_models"]
+        if not data["extra_noise"]:
+            del data["extra_noise"]
         if not data["hard_negatives"] and is_english(self.language):
             del data["hard_negatives"]  # listed (empty) for other languages, to fill in
         path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
