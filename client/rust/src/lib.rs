@@ -32,6 +32,7 @@ mod error;
 mod gate;
 mod model;
 mod resample;
+mod spectrogram;
 mod stream;
 
 #[cfg(feature = "listener")]

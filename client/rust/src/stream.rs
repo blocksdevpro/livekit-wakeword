@@ -5,7 +5,12 @@
 
 use tract_onnx::prelude::*;
 
+use crate::spectrogram::use_fft;
 use crate::{Error, FRAME_SAMPLES, WARMUP_FRAMES};
+
+/// The state that counts the steps heard. It only hides the start of the stream, so it stops
+/// mattering once every other state is full.
+const STEP_COUNTER: &str = "step";
 
 /// One model's state: inputs `chunk` (1, 1280) + state tensors, outputs `score` +
 /// `<state>_out`. The state starts at zero and is warmed up on 2 s of silence, as in training.
@@ -13,11 +18,13 @@ pub(crate) struct Stream {
     label: String,
     run: TypedSimpleState,     // the plan, with buffers reused between steps
     chunk: usize,              // input index of `chunk`
+    counter: Option<usize>,    // input index of `step`
     score: usize,              // output index of `score`
     feeds: Vec<Option<usize>>, // for each output, the input index it feeds next step
     state: TVec<TValue>,       // one per input (the `chunk` slot is replaced each step)
     warm: TVec<TValue>,
     pending: Vec<f32>,
+    settled: Option<f32>, // the score of silence, once more of it changes nothing
 }
 
 impl Stream {
@@ -46,7 +53,10 @@ impl Stream {
             .position(|n| n == "chunk")
             .ok_or_else(|| not_streaming("no `chunk` input".into()))?;
 
-        let model = model.into_typed().map_err(invalid)?;
+        let counter = inputs.iter().position(|n| n == STEP_COUNTER);
+
+        let mut model = model.into_typed().map_err(invalid)?;
+        use_fft(&mut model).map_err(invalid)?;
         let outputs: Vec<String> = model
             .output_outlets()
             .map_err(invalid)?
@@ -105,11 +115,13 @@ impl Stream {
             label: label.to_string(),
             run: plan,
             chunk,
+            counter,
             score,
             feeds,
             warm: TVec::new(),
             state,
             pending: Vec::with_capacity(FRAME_SAMPLES),
+            settled: None,
         };
         let silence = [0.0f32; FRAME_SAMPLES];
         for _ in 0..WARMUP_FRAMES {
@@ -123,6 +135,7 @@ impl Stream {
     pub(crate) fn reset(&mut self) {
         self.state.clone_from(&self.warm);
         self.pending.clear();
+        self.settled = None;
     }
 
     /// Feeds 16 kHz audio; returns the highest score among the 80 ms steps it completes (0.0 if
@@ -141,7 +154,16 @@ impl Stream {
         Ok(best)
     }
 
+    /// Runs the model on 80 ms of audio.
+    ///
+    /// A muted microphone sends pure silence for hours. After about 16 s of it the state repeats
+    /// exactly, so every further step would give the same score: those are skipped until
+    /// there is sound again.
     fn step(&mut self, chunk: &[f32]) -> Result<f32, Error> {
+        let silent = chunk.iter().all(|&s| s == 0.0);
+        if silent && let Some(score) = self.settled {
+            return Ok(score);
+        }
         let failed = |e: TractError| Error::Inference {
             model: self.label.clone(),
             reason: format!("{e:#}"),
@@ -154,11 +176,75 @@ impl Stream {
         let score = outputs[self.score]
             .cast_to_scalar::<f32>()
             .map_err(failed)?;
+        let mut changed = false;
         for (o, value) in outputs.into_iter().enumerate() {
             if let Some(i) = self.feeds[o] {
+                // only silence can settle, so sound doesn't pay for the comparison
+                changed |= silent && Some(i) != self.counter && self.state[i] != value;
                 self.state[i] = value;
             }
         }
+        self.settled = (silent && !changed).then_some(score);
         Ok(score)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load(path: &str) -> Stream {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+        Stream::load(&std::fs::read(path).unwrap(), "test").unwrap()
+    }
+
+    /// Something to hear: a chirp, louder and higher with every chunk.
+    fn sound(chunk: usize) -> Vec<f32> {
+        (0..FRAME_SAMPLES)
+            .map(|i| (i as f32 * 0.02 * (chunk + 1) as f32).sin() * 0.02 * (chunk + 1) as f32)
+            .collect()
+    }
+
+    /// Skipping silence must never show: not in its own scores, nor in those of the sound after it.
+    fn skips_silence_unnoticed(path: &str) {
+        let (mut skipping, mut running) = (load(path), load(path));
+        let mut hear = |chunk: &[f32]| {
+            running.settled = None; // never skips
+            let scores = (skipping.step(chunk).unwrap(), running.step(chunk).unwrap());
+            assert_eq!(scores.0, scores.1);
+            skipping.settled.is_some()
+        };
+        let silence = [0.0; FRAME_SAMPLES];
+        for chunk in 0..10 {
+            assert!(!hear(&sound(chunk)));
+        }
+        let settled = (0..400).position(|_| hear(&silence));
+        assert!(settled.is_some_and(|steps| steps >= 32), "{settled:?}");
+        for _ in 0..50 {
+            assert!(hear(&silence));
+        }
+        for chunk in 0..40 {
+            assert!(!hear(&sound(chunk)));
+        }
+    }
+
+    #[test]
+    fn skips_silence_unnoticed_in_the_tiny_model() {
+        skips_silence_unnoticed("../python/tests/fixtures/streaming_tiny.onnx");
+    }
+
+    #[test]
+    fn skips_silence_unnoticed_in_a_trained_model() {
+        skips_silence_unnoticed("../../models/hey_livekit.onnx");
+    }
+
+    #[test]
+    fn a_reset_stream_has_not_settled() {
+        let mut stream = load("../python/tests/fixtures/streaming_tiny.onnx");
+        while stream.settled.is_none() {
+            stream.step(&[0.0; FRAME_SAMPLES]).unwrap();
+        }
+        stream.reset();
+        assert_eq!(stream.settled, None);
     }
 }
